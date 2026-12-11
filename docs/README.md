@@ -1,26 +1,12 @@
-# Run four camera views on four devices
+# Four-camera inference on four GPU devices
 
-From one controller computer, give the model four JPEGs. It returns a numbered list with one visible object and one suggested observation task for each image. You can use your own device names and network. The tested setup used four Jetson Orin Nano boards.
+Run Qwen2.5-VL-7B-Instruct on four JPEGs. The model returns one numbered observation and one suggested next task per camera. The controller and worker source code, installer, and sample manifest are included here. Installation downloads the model weights directly from their publishers.
 
-## What you need
+## 1. Prepare the devices
 
-- A controller with Python 3, OpenSSH, and the full VLM_PSD controller runtime (the directory containing `qwen7b/compare_sd.py`). This repository supplies the operator guide and launcher. Obtain the runtime and four matching worker packages from your deployment provider.
-- Four compatible GPU devices, each with one worker role installed. For fresh devices, follow [Install the workers](DEPLOY.md). If your workers are already installed, start below.
+You need a macOS or Linux controller with Git, Python 3.10+ and OpenSSH, plus four Linux GPU workers with Python and CUDA-enabled PyTorch. The tested hardware is four 8 GB Jetson Orin Nano boards. If you're starting with a fresh OS, follow [Set up CUDA and Python](DEPLOY.md#1-set-up-cuda-and-python) on each worker first.
 
-## 1. Choose the device order and check SSH
-
-Choose which physical device runs each role. Use that same order for the hosts and the four images every time you run the launcher.
-
-| Position | Role package | Image |
-|---|---|---|
-| 1 | Input and first model stage | First camera |
-| 2 | Second stage | Second camera |
-| 3 | Third stage | Third camera |
-| 4 | Final stage and answer generation | Fourth camera |
-
-The examples use `view-a`, `view-b`, `view-c` and `view-d` as SSH aliases. Replace them with your own aliases or `user@hostname` destinations. The controller opens all four connections. Ethernet, Wi-Fi, a VPN or an SSH jump host can work as long as the controller can reach each device. Configure usernames, ports, keys and any `ProxyJump` in your usual SSH config.
-
-Verify each device's SSH host key on first connection, then check that all four accept a non-interactive login:
+Use any four SSH destinations you control. The examples call them `view-a`, `view-b`, `view-c` and `view-d`. Assign them in that order and use the same order for every command. The controller must reach each host; configure ports, keys or a jump host in your normal SSH config. Confirm each host key on first login and verify passwordless access:
 
 ```sh
 for host in view-a view-b view-c view-d; do
@@ -28,24 +14,33 @@ for host in view-a view-b view-c view-d; do
 done
 ```
 
-You should see the four hostnames you assigned to the roles.
+## 2. Clone and deploy
 
-## 2. Run your images
-
-From the checkout containing `docs/run_views.py`, set the path to your controller runtime and run:
+On the controller, using an account with access to this repository:
 
 ```sh
-export VLM_PSD_HOME="/path/to/your/controller-runtime"
-python3 docs/run_views.py --hosts view-a view-b view-c view-d \
-    ./photos/front.jpg ./photos/left.jpg ./photos/right.jpg ./photos/rear.jpg
+git clone https://github.com/Remoca/VLM_PSD.git
+cd VLM_PSD
+bash scripts/deploy-workers.sh view-a view-b view-c view-d
 ```
 
-All four image paths are on the **controller**. The launcher sends each image to the corresponding worker, loads the model and prints the answer. Item 1 refers to `front.jpg` in this example. The first run can take time while the workers load their weights. They exit when the command finishes.
+The installer sends the checked-out commit to each worker, creates a Python environment under `~/vlm-four-view`, downloads that worker's model layers, and prepares the fourth worker's draft model. Wait for **Role 1 ready** through **Role 4 ready** and a successful command exit. If the CUDA-enabled Python on your workers has a different path, set `BASE_PYTHON` as described in the [deployment guide](DEPLOY.md).
 
-If your runtime includes the sample images and manifest under `results/4b-four-views/`, you can try the same command without image paths:
+## 3. Run the example or supply your own images
+
+From the same checkout on the controller:
 
 ```sh
 python3 docs/run_views.py --hosts view-a view-b view-c view-d
 ```
 
-If you already use the original managed-inventory deployment, you can omit `--hosts` to keep its existing SSH configuration.
+The first sample run downloads four COCO images on the controller and checks their hashes. On each run, the workers load the model. The terminal prints the answer and the response time, then the workers exit.
+
+To use your own images, pass four JPEG paths on the controller in the same order as the hosts:
+
+```sh
+python3 docs/run_views.py --hosts view-a view-b view-c view-d \
+    photos/front.jpg photos/left.jpg photos/right.jpg photos/rear.jpg
+```
+
+Item 1 in the answer corresponds to `front.jpg`. You can use absolute paths or paths relative to your current directory. For installation details, download locations and troubleshooting, see [Deploy from a fresh checkout](DEPLOY.md).

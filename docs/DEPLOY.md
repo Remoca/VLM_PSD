@@ -1,67 +1,69 @@
-# Install the workers
+# Deploy from a fresh checkout
 
-Use this guide to install the existing four-worker model on your devices. The controller can be any computer that runs the Python launcher and can SSH to all four workers. The workers need a compatible Linux, CUDA and PyTorch environment. The reference deployment was tested on four Jetson Orin Nano boards. Other GPU hardware needs its own compatibility and memory check.
+Run the SSH and Git commands on the controller. Only the controller needs access to this private GitHub repository. The workers get the source over SSH and download public model files over HTTPS.
 
-## Before installing
+## 1. Set up CUDA and Python
 
-1. Assign your four SSH destinations to roles 1 through 4 in [the quickstart](README.md). The examples below call them `view-a` through `view-d`.
-2. Obtain the full controller runtime and **one matching archive per role** from your deployment provider. The commands below assume the archives contain `qwen7b/` and `views/` at the top level. The role determines which weights the worker loads. If you already maintain a working installation, the last section shows how to export these archives.
-3. On each worker, identify the Python interpreter for its CUDA-enabled PyTorch installation. It must have access to that device's compatible PyTorch and torchvision builds. Confirm there is enough storage for its archive contents and free GPU memory to load the shard. Use the SSH account that will run the worker.
+- **Controller:** install Git, OpenSSH and Python 3.10 or later. The launcher uses the Python standard library.
+- **Each worker:** use Linux with Bash, tar, `flock`, Python with `venv`, and a CUDA-capable PyTorch installation. On a new Jetson, install JetPack and the NVIDIA PyTorch build for that JetPack version. On other Linux NVIDIA devices, use the PyTorch installer for your GPU driver. [NVIDIA Jetson installation instructions](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/index.html) · [PyTorch installation instructions](https://pytorch.org/get-started/locally/)
+- **Resources:** this version was tested with 8 GB Orin Nano devices, Python 3.10 and NVIDIA PyTorch 2.5.0a0. Free the GPU for the worker. Allow several GB of disk per device; budget about 15 GB on the final worker for the model stage, downloaded draft and converted FP16 copy, plus space for the Python environment. Setup needs access to PyPI and Hugging Face. The sample additionally uses public COCO images; custom JPEGs stay on your devices during inference.
 
-## Install one role
-
-On the **controller**, select a destination and its archive. For example, to install role 1:
+On each worker, check the Python you intend to use:
 
 ```sh
-host=view-a
-archive=./bundles/role-1.tar
-ssh "$host" hostname
-tar -tf "$archive" | head
+python3 -c 'import torch; print(torch.__version__, torch.cuda.is_available())'
 ```
 
-Confirm the destination and role. The worker starts from `~/VLM_PSD` on each device. The following command creates a fresh directory and stops if it already exists:
+The last value must be `True`. If your GPU-enabled interpreter lives elsewhere, use its full path in this check and as `BASE_PYTHON` when deploying. The installer creates a venv with access to system site packages and checks CUDA inside that venv before installing the other dependencies. If the base interpreter is itself an isolated venv, install the device-compatible PyTorch build into the new worker venv if it cannot see that build.
+
+## 2. Install all four roles
+
+Clone the repository on the controller, then run the deployment command from the checkout:
 
 ```sh
-ssh "$host" 'set -eu; mkdir "$HOME/VLM_PSD"; cd "$HOME/VLM_PSD"; tar -xf -' < "$archive"
+git clone https://github.com/Remoca/VLM_PSD.git
+cd VLM_PSD
+bash scripts/deploy-workers.sh view-a view-b view-c view-d
 ```
 
-On the **worker**, create the environment using the Python interpreter you identified above. Replace the example path with the actual one. The model workers use Transformers 4.49.0.
+Replace the names with your SSH aliases or `user@host` destinations. Configure each alias on the controller and verify its host key before deploying. Wi-Fi, wired networks and SSH jump hosts all use the same command. The order selects the package to download:
+
+| Role | Example host | Target model layers (inclusive) | Additional components |
+|---|---|---|---|
+| 1 | view-a | 0–3 | Image encoder, tokenizer and input embeddings |
+| 2 | view-b | 4–12 | |
+| 3 | view-c | 13–21 | |
+| 4 | view-d | 22–27 | Output head, local draft model and its input embeddings |
+
+If all workers use a different Python executable, prefix the command with `BASE_PYTHON=/absolute/path/to/python`. To install into a different directory under each remote user's home, set `WORKER_DIR` to a single directory name and keep it set when you run the launcher.
 
 ```sh
-cd ~/VLM_PSD
-base_python=/path/to/cuda-enabled/python
-"$base_python" -c 'import torch, torchvision; print(torch.cuda.is_available())'
-"$base_python" -m venv --system-site-packages venv
-venv/bin/python -m pip install 'transformers==4.49.0' accelerate safetensors Pillow
-venv/bin/python -c 'import accelerate, safetensors, torch, torchvision, transformers; print(transformers.__version__, torch.cuda.is_available())'
+export WORKER_DIR=vlm-demo
+BASE_PYTHON=/opt/gpu-python/bin/python bash scripts/deploy-workers.sh view-a view-b view-c view-d
+python3 docs/run_views.py --hosts view-a view-b view-c view-d
 ```
 
-The first check should print `True`; the last should print `4.49.0 True`. Repeat for roles 2, 3 and 4, changing both the SSH destination and the archive. Then [run four images from the controller](README.md#2-run-your-images) to check the entire installation.
-
-## Export role archives from an existing deployment
-
-For operators who already have working devices with this runtime layout: select the **source role** and its SSH destination. The example exports role 1. Change the pair together for each remaining role. Each archive can occupy several GB on the controller.
+**Different Python paths per worker?** Transfer and install one role at a time. Example for role 2 on a fresh device:
 
 ```sh
-role=1
-host=view-a
-mkdir -p bundles
-archive="bundles/role-$role.tar"
-ssh "$host" bash -s -- "$role" > "$archive.partial" <<'REMOTE'
-set -eu
-role=$1
-cd ~/VLM_PSD
-set -- views qwen7b/weights qwen7b/forward_one_worker \
-    qwen7b/protocol.py qwen7b/fetch_stage.py qwen7b/eagle_chain_probe.py
-case "$role" in
-    1) set -- "$@" qwen7b/shifted_weights qwen7b/forward_one_weights ;;
-    2|3) set -- "$@" qwen7b/shifted_weights qwen7b/four_weights qwen7b/forward_one_weights ;;
-    4) set -- "$@" qwen7b/four_weights qwen7b/eagle2_local ;;
-    *) exit 1 ;;
-esac
-tar -cf - "$@"
-REMOTE
-if [ "$?" -eq 0 ]; then mv "$archive.partial" "$archive"; fi
+git archive HEAD | ssh view-b 'set -eu; mkdir "$HOME/vlm-four-view"; cd "$HOME/vlm-four-view"; tar xf -'
+ssh view-b 'cd ~/vlm-four-view && BASE_PYTHON=/opt/gpu-python/bin/python bash scripts/install-worker.sh 2'
 ```
 
-Label archives by role when moving them to another network or replacing devices. Roles 2 and 3 have similar directory structures but contain different model layers.
+Repeat with role numbers 1, 3 and 4 on the other hosts. A manual installation can be resumed by repeating its install command. The four-host deployer resumes directories that it created itself.
+
+## 3. Check the installation
+
+Each successful worker prints `Role N ready`. Run the [four-image example](README.md#3-run-the-example-or-supply-your-own-images). A complete run should print the model's numbered answer and a response time. For your own inputs, pass four JPEGs on the controller; no sample files or startup JPEGs need to be installed on the workers.
+
+| Symptom | What to check |
+|---|---|
+| SSH fails before setup | Test `ssh -o BatchMode=yes HOST hostname` for the failing host. Verify the destination, host key and account. |
+| CUDA is unavailable | Check `venv/bin/python` inside the worker installation. Install a PyTorch build compatible with that device's CUDA/JetPack version. |
+| Download is interrupted | Check worker disk space and HTTPS access. Rerun the installer for the same role in the same directory. Completed target shard files can be reused. |
+| Wrong role or layer range | Keep the host order identical between install and run. Use a fresh directory when assigning a new role. |
+| Worker exits at model load | Check its SSH stderr for the first error. Check GPU memory and that installation finished for this role. |
+
+### Model sources
+
+The target downloader reads only the tensors assigned to each role from [Qwen2.5-VL-7B-Instruct at the pinned revision](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5). Role 4 also downloads [the matching Cloudriver EAGLE checkpoint](https://huggingface.co/Cloudriver/EAGLE-Qwen2.5-VL-7B-Instruct/tree/0efa64d433be6eef45f6f58d253b7657fd52ae8d), verifies its SHA-256, converts the required tensors to FP16 and checks the resulting file. Inference loads the prepared weights locally.
