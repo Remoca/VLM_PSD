@@ -1,28 +1,61 @@
-"""Run the lab's four-view model on the sample images or four local JPEGs."""
+"""Run the four-view model on a sample or four local JPEGs."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, nargs="*", metavar="JPEG",
-                        help="Four JPEG paths in board order: 06, 07, 11, 10")
-    parser.add_argument("--runtime", type=Path, default=Path.home() / "Desktop/VLM_PSD",
-                        help="Mac runtime directory (default: ~/Desktop/VLM_PSD)")
+                        help="Four JPEG paths in device role order (1 through 4)")
+    parser.add_argument("--runtime", type=Path, default=os.environ.get("VLM_PSD_HOME"),
+                        help="Controller runtime directory (or set VLM_PSD_HOME)")
+    parser.add_argument("--hosts", nargs=4, metavar=("FIRST", "SECOND", "THIRD", "LAST"),
+                        help="Four SSH destinations in role order; omit to use the runtime's managed inventory")
     args = parser.parse_args()
     if len(args.images) not in (0, 4):
         parser.error("Supply four JPEG paths, or omit them to use the sample.")
-    runtime = args.runtime.expanduser().resolve()
+    if args.hosts and (len(set(args.hosts)) != 4 or any(h.startswith("-") or not h.strip() for h in args.hosts)):
+        parser.error("Supply four distinct SSH destinations.")
+    runtime = args.runtime
+    if runtime is None:
+        locations = [Path(__file__).resolve().parents[1], Path.cwd(), Path.home() / "Desktop/VLM_PSD"]
+        runtime = next((p for p in locations if (p / "qwen7b/compare_sd.py").is_file()), locations[0])
+    runtime = runtime.expanduser().resolve()
     if not (runtime / "qwen7b/compare_sd.py").is_file():
-        parser.error(f"Lab runtime missing in {runtime}. Use --runtime PATH.")
-    os.environ["VLM_PSD_SPARE_08"] = "11"
+        parser.error(f"Controller runtime missing in {runtime}. Use --runtime PATH.")
     sys.path.insert(0, str(runtime / "qwen7b"))
     from compare_sd import Cluster
     from multigroup_sweep import select_views
+    from protocol import receive
+
+    class SSHCluster(Cluster):
+        """Start the fixed four-board deployment using the operator's SSH configuration."""
+        def __enter__(self):
+            self.boards = dict(zip(self.ranks, args.hosts))
+            try:
+                for rank, host in self.boards.items():
+                    command = ("cd ~/VLM_PSD/qwen7b && exec env PYTHONPATH=. HF_HUB_OFFLINE=1 "
+                               f"../venv/bin/python -Bu forward_one_worker/camera_worker.py {rank} "
+                               "--shift --four --forward-one --eagle --eagle2 --one-view-per-board")
+                    if rank in (self.ranks[0], self.ranks[-1]):
+                        command += " --draft-last"
+                    self.workers[rank] = subprocess.Popen(
+                        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", host, command],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                for rank, worker in self.workers.items():
+                    meta, _ = receive(worker.stdout)
+                    if meta.get("rank") != rank:
+                        raise RuntimeError(f"Unexpected worker rank on {self.boards[rank]}")
+                    self.loaded[self.boards[rank]] = meta
+            except BaseException:
+                self.close()
+                raise
+            return self
 
     if args.images:
         folder = Path.cwd()
@@ -39,7 +72,10 @@ def main():
         samples = runtime / "results/4b-four-views"
         group = json.loads((samples / "inputs.json").read_text())["groups"]["G1"]
         folder = samples / "images"
-    with Cluster("eagle2-chain4", "4B", pipeline=True, view_count=4,
+    cluster_type = SSHCluster if args.hosts else Cluster
+    if not args.hosts:
+        os.environ.setdefault("VLM_PSD_SPARE_08", "11")
+    with cluster_type("eagle2-chain4", "4B", pipeline=True, view_count=4,
                  draft_last=True, forward_one=True) as cluster:
         select_views(cluster, group, folder)
         result = cluster.run(512, steps=2)

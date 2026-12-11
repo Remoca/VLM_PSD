@@ -1,47 +1,51 @@
-# Run four camera views on Jetson Orin Nano
+# Run four camera views on four devices
 
-Give the model four JPEGs. It returns a numbered list with one visible object and one suggested observation task for each camera, in the order you supplied the images. Run the commands below on the lab Mac.
+From one controller computer, give the model four JPEGs. It returns a numbered list with one visible object and one suggested observation task for each image. You can use your own device names and network. The tested setup used four Jetson Orin Nano boards.
 
-## 1. Connect to the boards
+## What you need
 
-You need campus network access, the lab Mac's existing SSH access to boards **06, 07, 11 and 10**, and the lab runtime in `~/Desktop/VLM_PSD`. This GitHub repository provides the guide and launcher. The lab runtime supplies the model code, sample images and local device configuration.
+- A controller with Python 3, OpenSSH, and the full VLM_PSD controller runtime (the directory containing `qwen7b/compare_sd.py`). This repository supplies the operator guide and launcher. Obtain the runtime and four matching worker packages from your deployment provider.
+- Four compatible GPU devices, each with one worker role installed. For fresh devices, follow [Install the workers](DEPLOY.md). If your workers are already installed, start below.
 
-From the runtime directory, refresh the board addresses and check the connections:
+## 1. Choose the device order and check SSH
 
-```sh
-cd ~/Desktop/VLM_PSD
-python3 -B inspect_cluster.py
-for board in 06 07 11 10; do python3 -B board.py "$board" hostname; done
-```
+Choose which physical device runs each role. Use that same order for the hosts and the four images every time you run the launcher.
 
-You should see `orin-nano-06`, `orin-nano-07`, `orin-nano-11` and `orin-nano-10`. If an address changes, run the check again. If the SSH host key differs, verify the device identity with the lab operator.
+| Position | Role package | Image |
+|---|---|---|
+| 1 | Input and first model stage | First camera |
+| 2 | Second stage | Second camera |
+| 3 | Third stage | Third camera |
+| 4 | Final stage and answer generation | Fourth camera |
 
-**The four lab boards already have the model installed.** For a fresh or replacement board, follow [Install the board runtime](DEPLOY.md) before continuing.
+The examples use `view-a`, `view-b`, `view-c` and `view-d` as SSH aliases. Replace them with your own aliases or `user@hostname` destinations. The controller opens all four connections. Ethernet, Wi-Fi, a VPN or an SSH jump host can work as long as the controller can reach each device. Configure usernames, ports, keys and any `ProxyJump` in your usual SSH config.
 
-## 2. Run the sample
-
-If the launcher is missing from the Mac runtime directory, get a separate copy of this guide:
-
-```sh
-git clone https://github.com/Remoca/VLM_PSD.git ~/vlm-guide
-cd ~/vlm-guide
-```
-
-From the directory containing `docs/run_views.py`, run:
+Verify each device's SSH host key on first connection, then check that all four accept a non-interactive login:
 
 ```sh
-python3 docs/run_views.py
+for host in view-a view-b view-c view-d; do
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" hostname
+done
 ```
 
-The launcher starts the workers, loads the model and sends four sample images. Allow time for the weights to load before the first answer appears. You should see four numbered observations followed by a response time. The workers exit when the command finishes.
+You should see the four hostnames you assigned to the roles.
 
-## 3. Use your own images
+## 2. Run your images
 
-Pass four JPEG files in camera order **06, 07, 11, 10**. The first answer refers to the first file. You can use absolute paths or paths relative to your current directory.
+From the checkout containing `docs/run_views.py`, set the path to your controller runtime and run:
 
 ```sh
-python3 docs/run_views.py ./photos/robot06.jpg ./photos/robot07.jpg \
-    ./photos/robot11.jpg ./photos/robot10.jpg
+export VLM_PSD_HOME="/path/to/your/controller-runtime"
+python3 docs/run_views.py --hosts view-a view-b view-c view-d \
+    ./photos/front.jpg ./photos/left.jpg ./photos/right.jpg ./photos/rear.jpg
 ```
 
-If your full Mac runtime is somewhere else, add `--runtime /path/to/VLM_PSD` to either launcher command. Use the runtime folder containing `board.py` and `qwen7b/`. The launcher selects the tested four-board configuration automatically.
+All four image paths are on the **controller**. The launcher sends each image to the corresponding worker, loads the model and prints the answer. Item 1 refers to `front.jpg` in this example. The first run can take time while the workers load their weights. They exit when the command finishes.
+
+If your runtime includes the sample images and manifest under `results/4b-four-views/`, you can try the same command without image paths:
+
+```sh
+python3 docs/run_views.py --hosts view-a view-b view-c view-d
+```
+
+If you already use the original managed-inventory deployment, you can omit `--hosts` to keep its existing SSH configuration.
