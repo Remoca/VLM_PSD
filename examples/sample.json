@@ -1,0 +1,22 @@
+[
+  {
+    "name": "000000549738.jpg",
+    "url": "https://s3.amazonaws.com/images.cocodataset.org/val2017/000000549738.jpg",
+    "sha256": "85083d6ecfa1a80e5cde5c0eae4a7efe7c319fc112f0dda986cc9e20a04e6262"
+  },
+  {
+    "name": "000000468124.jpg",
+    "url": "https://s3.amazonaws.com/images.cocodataset.org/val2017/000000468124.jpg",
+    "sha256": "741146235c81e978c8dae22c59159c0762a9d75fad9dbbe3511d3ec62196adca"
+  },
+  {
+    "name": "000000154358.jpg",
+    "url": "https://s3.amazonaws.com/images.cocodataset.org/val2017/000000154358.jpg",
+    "sha256": "b3b9728c30e1ca572b359f75c0937f05682e4d4bed9d69bd93ccfbac014493d3"
+  },
+  {
+    "name": "000000165831.jpg",
+    "url": "https://s3.amazonaws.com/images.cocodataset.org/val2017/000000165831.jpg",
+    "sha256": "b59d2f91ec793bf09d623cf78e0a48a412d8428277e237a612307470c9fc651e"
+  }
+]

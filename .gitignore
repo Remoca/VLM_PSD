@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+/venv/
+/.worker-role
+/.worker-install.lock
+/qwen7b/weights/
+/qwen7b/eagle2_local/
+/examples/images/
